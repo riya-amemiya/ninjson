@@ -1,0 +1,25 @@
+[package]
+name = "ninjson"
+version = "0.1.0"
+edition = "2024"
+description = "JSON writer with compact and indented output and JSON reader into a value tree, without dependencies"
+license = "MIT"
+repository = "https://github.com/riya-amemiya/ninjson"
+exclude = ["/.clusterfuzzlite", "/.github"]
+
+[dependencies]
+
+[dev-dependencies]
+serde_json = "=1.0.157"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+cast_possible_truncation = "allow"
+cast_possible_wrap = "allow"
+cast_precision_loss = "allow"
+cast_sign_loss = "allow"
+missing_errors_doc = "allow"
+
+[[bench]]
+name = "serde_json"
+harness = false
