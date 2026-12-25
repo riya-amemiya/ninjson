@@ -1,0 +1,52 @@
+name: Benchmark
+
+on:
+  pull_request:
+    types: [labeled, synchronize]
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  serde-json:
+    name: serde_json (${{ matrix.os }})
+    if: >-
+      (github.event.action == 'labeled' && github.event.label.name == 'benchmark') ||
+      (github.event.action == 'synchronize' && contains(github.event.pull_request.labels.*.name, 'benchmark'))
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: head
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+
+      - name: Build
+        run: |
+          cp head/benches/serde_json.rs base/benches/serde_json.rs
+          for side in base head; do
+            cargo bench --manifest-path "$side/Cargo.toml" --bench serde_json --no-run
+          done
+
+      - name: Compare
+        run: |
+          for side in base head; do
+            printf '### %s\n\n' "$side"
+            cargo bench --manifest-path "$side/Cargo.toml" --bench serde_json
+            printf '\n'
+          done | tee -a "$GITHUB_STEP_SUMMARY"
