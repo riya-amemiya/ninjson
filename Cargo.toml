@@ -5,7 +5,7 @@ edition = "2024"
 description = "JSON writer with compact and indented output and JSON reader into a value tree, without dependencies"
 license = "MIT"
 repository = "https://github.com/riya-amemiya/ninjson"
-exclude = ["/.clusterfuzzlite", "/.github"]
+exclude = ["/.clusterfuzzlite", "/.github", "/.mergify.yml"]
 
 [dependencies]
 
