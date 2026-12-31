@@ -4,11 +4,11 @@ use std::hint::select_unpredictable;
 
 use crate::float::shortest;
 
-const ONES: u64 = 0x0101_0101_0101_0101;
-const HIGH: u64 = 0x8080_8080_8080_8080;
+pub(crate) const ONES: u64 = 0x0101_0101_0101_0101;
+pub(crate) const HIGH: u64 = 0x8080_8080_8080_8080;
 const ZEROS: u128 = u128::from_le_bytes([b'0'; 16]);
 const SIXTEEN: u64 = 10_000_000_000_000_000;
-const HEX: &[u8; 16] = b"0123456789abcdef";
+pub(crate) const HEX: &[u8; 16] = b"0123456789abcdef";
 const PAIRS: [u8; 200] = pairs();
 const ESCAPES: [u8; 256] = escapes();
 
