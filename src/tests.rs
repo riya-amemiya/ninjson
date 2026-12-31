@@ -3,7 +3,8 @@ use std::collections::BTreeMap;
 
 use crate::write::find_special;
 use crate::{
-    Number, Out, ToJson, Value, append, append_pretty, parse, to_string, to_string_pretty, to_value,
+    Key, KeyOut, Map, Number, Out, ToJson, Value, append, append_pretty, parse, to_string,
+    to_string_pretty, to_value,
 };
 
 struct Pair {
@@ -35,6 +36,57 @@ impl ToJson for Hollow {
             .field("fields", &BTreeMap::<String, u8>::new())
             .field("items", &Vec::<u8>::new());
     }
+}
+
+struct Silent;
+
+impl ToJson for Silent {
+    fn to_json(&self, _: &mut Out<'_>) {}
+}
+
+struct Twice;
+
+impl ToJson for Twice {
+    fn to_json(&self, out: &mut Out<'_>) {
+        out.null();
+        out.null();
+    }
+}
+
+struct Place(&'static str, i64, u64);
+
+impl Key for Place {
+    fn key(&self, out: &mut KeyOut<'_>) {
+        out.string(self.0);
+        out.signed(self.1);
+        out.string(":");
+        out.unsigned(self.2);
+    }
+}
+
+struct Nameless;
+
+impl Key for Nameless {
+    fn key(&self, _: &mut KeyOut<'_>) {}
+}
+
+struct Entry<K>(K);
+
+impl<K: Key> ToJson for Entry<K> {
+    fn to_json(&self, out: &mut Out<'_>) {
+        out.object().field(&self.0, &true);
+    }
+}
+
+fn nested(depth: usize) -> Value {
+    (0..depth).fold(Value::Null, |inner, _| Value::Array(vec![inner]))
+}
+
+fn letters() -> Map {
+    Map::from_iter([
+        ("b".to_owned(), Value::from(2)),
+        ("a".to_owned(), Value::from(1)),
+    ])
 }
 
 fn refusal(text: &str) -> String {
@@ -321,6 +373,23 @@ fn the_integer_keys_of_a_map_are_quoted() {
 }
 
 #[test]
+fn the_parts_that_a_key_writes_are_joined_between_one_pair_of_quotes() {
+    let entry = Entry(Place("line", -4, 7));
+    assert_eq!(to_string(&entry), r#"{"line-4:7":true}"#);
+    assert_eq!(to_string_pretty(&entry), "{\n  \"line-4:7\": true\n}");
+}
+
+#[test]
+fn a_key_is_escaped_like_a_string() {
+    assert_eq!(to_string(&Entry("a\"b\n")), r#"{"a\"b\n":true}"#);
+}
+
+#[test]
+fn a_key_that_writes_nothing_is_an_empty_string() {
+    assert_eq!(to_string(&Entry(Nameless)), r#"{"":true}"#);
+}
+
+#[test]
 fn borrowed_and_owned_strings_are_written_alike() {
     let owned = String::from("text");
     let borrowed: Cow<'_, str> = Cow::Borrowed("text");
@@ -572,7 +641,7 @@ fn an_object_is_read_with_its_fields() {
             ("typ", Value::from("JWT")),
         ]))
     );
-    assert_eq!(parse("{}"), Ok(Value::Object(BTreeMap::new())));
+    assert_eq!(parse("{}"), Ok(Value::Object(Map::new())));
 }
 
 #[test]
@@ -716,7 +785,109 @@ fn to_value_holds_what_the_given_value_writes() {
     };
     assert_eq!(
         to_value(&pair),
-        Value::from([("left", Value::from(1)), ("right", Value::from("r"))])
+        Ok(Value::from([
+            ("left", Value::from(1)),
+            ("right", Value::from("r"))
+        ]))
+    );
+}
+
+#[test]
+fn to_value_reads_one_hundred_and_twenty_seven_nested_arrays() {
+    assert_eq!(to_value(&nested(127)), Ok(nested(127)));
+}
+
+#[test]
+fn to_value_refuses_one_hundred_and_twenty_eight_nested_arrays() {
+    assert_eq!(
+        to_value(&nested(128)).unwrap_err().to_string(),
+        "nested too deeply at byte 127"
+    );
+}
+
+#[test]
+fn to_value_refuses_a_value_that_writes_nothing() {
+    assert_eq!(
+        to_value(&Silent).unwrap_err().to_string(),
+        "unexpected end of input at byte 0"
+    );
+}
+
+#[test]
+fn to_value_refuses_a_value_that_writes_twice() {
+    assert_eq!(
+        to_value(&Twice).unwrap_err().to_string(),
+        "trailing characters at byte 4"
+    );
+}
+
+#[test]
+fn a_map_visits_its_fields_in_the_order_of_their_keys() {
+    let map = letters();
+    assert_eq!(
+        map.iter().collect::<Vec<_>>(),
+        [("a", &Value::from(1)), ("b", &Value::from(2))]
+    );
+    assert_eq!(
+        map.into_iter().collect::<Vec<_>>(),
+        [
+            ("a".to_owned(), Value::from(1)),
+            ("b".to_owned(), Value::from(2))
+        ]
+    );
+}
+
+#[test]
+fn a_map_counts_its_fields() {
+    let map = letters();
+    assert_eq!(map.len(), 2);
+    assert_eq!(map.iter().len(), 2);
+    assert!(!map.is_empty());
+    assert_eq!(map.into_iter().len(), 2);
+    assert!(Map::new().is_empty());
+}
+
+#[test]
+fn insert_returns_the_value_that_a_key_of_a_map_held() {
+    let mut map = letters();
+    assert_eq!(
+        map.insert("a".to_owned(), Value::Null),
+        Some(Value::from(1))
+    );
+    assert_eq!(map.insert("c".to_owned(), Value::from(3)), None);
+    assert_eq!(to_string(&Value::Object(map)), r#"{"a":null,"b":2,"c":3}"#);
+}
+
+#[test]
+fn remove_takes_a_field_out_of_a_map() {
+    let mut map = letters();
+    assert_eq!(map.remove("a"), Some(Value::from(1)));
+    assert_eq!(map.remove("a"), None);
+    assert_eq!(to_string(&map), r#"{"b":2}"#);
+}
+
+#[test]
+fn get_mut_changes_a_field_of_a_map_in_place() {
+    let mut map = letters();
+    assert_eq!(map.get_mut("c"), None);
+    *map.get_mut("a").unwrap() = Value::from("changed");
+    assert_eq!(map.get("a"), Some(&Value::from("changed")));
+}
+
+#[test]
+fn a_map_built_from_pairs_keeps_the_last_value_of_a_repeated_key() {
+    let map = Map::from_iter([
+        ("a".to_owned(), Value::from(1)),
+        ("a".to_owned(), Value::from(2)),
+    ]);
+    assert_eq!(to_string(&map), r#"{"a":2}"#);
+}
+
+#[test]
+fn a_map_is_shown_with_its_keys_and_values() {
+    assert_eq!(
+        format!("{:?}", letters()),
+        r#"{"a": Number(Unsigned(1)), "b": Number(Unsigned(2))}"#
     );
 }
 
