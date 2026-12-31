@@ -1,6 +1,6 @@
-use std::collections::BTreeMap;
 use std::fmt;
 
+use crate::map::Map;
 use crate::write::{Out, ToJson, find_special, to_string};
 
 const DEEPEST: usize = 128;
@@ -44,7 +44,7 @@ pub enum Value {
     Number(Number),
     String(String),
     Array(Vec<Value>),
-    Object(BTreeMap<String, Value>),
+    Object(Map),
 }
 
 impl Value {
@@ -67,7 +67,7 @@ impl Value {
     #[must_use]
     pub fn set(&mut self, key: &str, value: Value) -> bool {
         if matches!(self, Value::Null) {
-            *self = Value::Object(BTreeMap::new());
+            *self = Value::Object(Map::new());
         }
         match self {
             Value::Object(fields) => {
@@ -244,9 +244,9 @@ impl Reader<'_> {
         }
     }
 
-    fn object(&mut self, depth: usize) -> Result<BTreeMap<String, Value>, Error> {
+    fn object(&mut self, depth: usize) -> Result<Map, Error> {
         let inner = self.enter(depth)?;
-        let mut fields = BTreeMap::new();
+        let mut fields = Map::new();
         if self.peek() == Some(b'}') {
             self.at += 1;
             return Ok(fields);
@@ -474,7 +474,6 @@ pub fn parse(text: &str) -> Result<Value, Error> {
     }
 }
 
-#[must_use]
-pub fn to_value<T: ToJson + ?Sized>(value: &T) -> Value {
-    parse(&to_string(value)).unwrap_or(Value::Null)
+pub fn to_value<T: ToJson + ?Sized>(value: &T) -> Result<Value, Error> {
+    parse(&to_string(value))
 }

@@ -8,9 +8,10 @@ through the `ToJson` trait, and reads a JSON text into a tree of `Value`.
 | Path | Contents |
 | --- | --- |
 | `src/lib.rs` | The public names |
-| `src/write.rs` | `ToJson`, `Key`, `Out`, `Object`, `Array`, and the functions that write |
+| `src/write.rs` | `ToJson`, `Key`, `Out`, `KeyOut`, `Object`, `Array`, and the functions that write |
 | `src/float.rs` | The shortest digits of an `f64`, and the table of powers of ten |
 | `src/value.rs` | `Value`, `Number`, `Error`, `parse`, and `to_value` |
+| `src/map.rs` | `Map`, the fields of an object in a `Value`, and its iterators |
 | `src/tests.rs` | The unit tests |
 | `benches/serde_json.rs` | The rates next to those of `serde_json` |
 | `fuzz/` | The fuzz target `compare`, a workspace of its own |

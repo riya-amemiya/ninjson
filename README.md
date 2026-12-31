@@ -47,17 +47,18 @@ fn main() -> Result<(), ninjson::Error> {
 | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
 | `ToJson`                                                   | The trait of a value that writes itself as JSON                                                    |
 | `Out`, `Object`, `Array`                                   | The writer that `ToJson::to_json` receives, and the open object and array that it hands out        |
-| `Key`                                                      | The trait of an object key, which strings and integers implement                                   |
+| `Key`, `KeyOut`                                            | The trait of an object key, which strings and integers implement, and the writer that it receives  |
 | `to_string`, `to_string_pretty`                            | Compact and indented JSON of a value as a `String`                                                 |
 | `append`, `append_pretty`                                  | The same output added to a `Vec<u8>`, which a caller that writes many values keeps and reuses      |
 | `parse`                                                    | Reads a JSON text into a `Value`                                                                   |
 | `Value`, `Number`                                          | The tree of a JSON text, with `get`, `as_str`, and `set`                                           |
-| `to_value`                                                 | The `Value` of anything that implements `ToJson`                                                   |
+| `Map`                                                      | The fields of an object in a `Value`, with `get`, `get_mut`, `insert`, `remove`, and `iter`        |
+| `to_value`                                                 | The `Value` of anything that implements `ToJson`, or the reason for which `parse` refuses its text |
 | `Error`                                                    | The reason for which a text is refused, with the byte offset where reading stopped                 |
 
-`ToJson` is implemented for `bool`, the integer types, `f64`, `str`, `String`, `Cow<str>`, `Option`, slices, `Vec`, `BTreeMap`, `Value`, and references to them. A struct implements it by opening an object with `Out::object` and naming its fields in order.
+`ToJson` is implemented for `bool`, the integer types, `f64`, `str`, `String`, `Cow<str>`, `Option`, slices, `Vec`, `BTreeMap`, `Value`, `Number`, `Map`, and references to them. A struct implements it by opening an object with `Out::object` and naming its fields in order.
 
-Indented output puts every field and item on its own line after two spaces per level. A whole `f64` is written with `.0`, a value below 1e-5 or from 1e16 on with an exponent, and a value that is not finite as `null`. A string escapes the quote, the backslash, and the characters below U+0020, and nothing else. The integer keys of a map are quoted.
+Indented output puts every field and item on its own line after two spaces per level. A whole `f64` is written with `.0`, a value below 1e-5 or from 1e16 on with an exponent, and a value that is not finite as `null`. A string escapes the quote, the backslash, and the characters below U+0020, and nothing else. The quotes around a key come from the crate, so an integer key is quoted, and so is whatever an own `Key` writes.
 
 `parse` accepts the JSON of RFC 8259 with at most 127 nested arrays and objects. A whole number is read as `u64` or as a negative `i64`, and any other number as the nearest `f64`. An object keeps its fields sorted by key, and the last value of a repeated key.
 
