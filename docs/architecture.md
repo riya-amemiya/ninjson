@@ -12,7 +12,8 @@ flowchart TD
     lib --> map["map: Map, Iter, IntoIter"]
     value -- "the fields of an object" --> map
     value -- "find_special, to_string" --> write
-    write -- "shortest" --> float["float: Shortest, POWERS"]
+    write -- "shortest" --> float["float: Shortest, POWERS, nearest"]
+    value -- "nearest" --> float
 ```
 
 The bytes that the writer produces for a value are the bytes that
@@ -137,9 +138,10 @@ absolute value.
 shortest digits that read back as the same `f64`. It follows the method of
 zmij 1.0.23, the crate through which serde_json writes an `f64`.
 
-`POWERS` holds the 128 leading bits of every power of ten from 10^-293 to
-10^324. `powers` computes the table at compile time. It multiplies a number
-of 13 limbs by 5 for the powers from 10^0 up, and divides a number whose
+`POWERS` holds the 128 leading bits of every power of ten from 10^-342 to
+10^324. The writer takes the powers from 10^-293 up, and the reader the whole
+table. `powers` computes the table at compile time. It multiplies a number
+of 15 limbs by 5 for the powers from 10^0 up, and divides a number whose
 limbs are all ones by 5 for the powers below, and `leading` takes the 128
 bits under the highest set bit of each, because a power of ten and the same
 power of five differ only by a power of two.
@@ -218,13 +220,14 @@ flowchart TD
     plain -- "an escape or a control byte" --> decoded["decoded"]
     value -- "opening bracket" --> array["array"]
     value -- "opening brace" --> object["object"]
-    value -- "minus or digit" --> whole["whole"]
-    whole -- "anything but 1 to 19 plain digits" --> decimal["decimal"]
+    value -- "minus or digit" --> whole["digits, whole"]
+    whole -- "anything but 1 to 19 plain digits" --> decimal["decimal: places, exponent"]
+    decimal -- "past one multiplication" --> nearest["float: nearest"]
+    decimal -- "20 digits or more, or undecided" --> std["str::parse"]
     array -- "enter" --> value
     object -- "enter" --> value
     object -- "key" --> string["string: plain, decoded"]
-    decoded -- "backslash" --> escape["escape"]
-    escape -- "u" --> unicode["unicode: hex4, surrogate pair"]
+    decoded -- "backslash and u" --> unicode["unicode: hex4, surrogate pair"]
 ```
 
 `value` takes a closure, `put`, and calls it with the value that it reads.
@@ -242,39 +245,89 @@ recursion of `value` is bounded.
 `plain` reads a string without an escape. `closing` calls `find_special`
 for the next quote, backslash, or control byte after the opening quote, and
 when that byte is a quote, `plain` copies the text before it in one piece.
-Any other string goes to `decoded`, which appends the text between special
-bytes to a `String`. After a backslash, `escape` decodes `\"`, `\\`, `\/`,
-`\b`, `\f`, `\n`, `\r`, and `\t`, and `unicode` reads four hexadecimal
-digits in either case. A high surrogate followed by `\u` and a low surrogate
-becomes one character, and any other surrogate is refused. A raw byte below
-0x20 in a string is refused. `string` reads the key of an object the same
-way, with `plain` first and `decoded` after it.
+Any other string goes to `decoded` with the offset of that byte. `string`
+reads the key of an object the same way, with `plain` first and `decoded`
+after it.
 
-`digits` walks over a run of decimal digits and adds them to a `u64`.
-`whole` reads a number with it in one pass: an optional minus sign and 1 to
-19 digits that do not start with a zero, unless the zero is the only digit,
-and that no point and no `e` or `E` follows. Without a minus sign that is
-`Number::Unsigned`, and with one it is `Number::Signed` when the digits are
-from 1 to 2^63.
+`decoded` appends the text between special bytes and the decoded characters to
+`spare`, a `String` that the reader keeps and clears for every string, and
+returns a copy of it with the exact capacity. The buffer grows only for a
+string longer than the ones before it. Text of fewer than eight bytes is
+appended as the eight bytes that start there, and the buffer is truncated
+after the ones that belong to it, because a copy of a fixed length needs no
+call. When the text ends within those eight bytes, or a character lies across
+their end, the text is appended at its own length.
+
+After a backslash, the table `LETTERS` gives the character of `\"`, `\\`,
+`\/`, `\b`, `\f`, `\n`, `\r`, and `\t`, and 0 for every other byte. `unicode`
+reads four hexadecimal digits in either case, whose values `hex4` takes from
+the table `NIBBLES`. A high surrogate followed by `\u` and a low surrogate
+becomes one character, and any other surrogate is refused. Escapes that
+follow each other are decoded in a row, and `find_special` looks for the next
+special byte only after the last one. A raw byte below 0x20 in a string is
+refused.
+
+`digits` walks over a run of decimal digits and adds them to a `u64`, which
+wraps past 19 digits. `value` calls it for the digits in front of the point
+and passes the offset of their end and their value on. `whole` takes the
+number when it has an optional minus sign and 1 to 19 digits that do not
+start with a zero, unless the zero is the only digit, and when no point and
+no `e` or `E` follows. Without a minus sign that is `Number::Unsigned`, and
+with one it is `Number::Signed` when the digits are from 1 to 2^63.
 
 `decimal` reads every other number, `-0` and the whole numbers of 20 digits
-or past -2^63 among them. It checks the grammar while it walks the digits:
-an optional minus sign, then a zero or digits that do not start with a zero,
-an optional point with at least one digit, and an optional `e` or `E` with
-an optional sign and at least one digit. A number without a sign, a point,
-and an exponent that fits a `u64` is `Number::Unsigned`. Every other number
-is `Number::Float`, the `f64` nearest to the decimal text. When the digits
-are at most 19 and their value is at most 2^53, the exponent has at most
-four digits, and the power of ten left after the digits behind the point are
-taken off the exponent is from -22 to 22, `decimal` converts the digits to
-an `f64` and multiplies or divides it once by that power of ten from the
-table `TENS`. Both numbers are exact as an `f64`, so that one operation
-rounds to the nearest `f64`. Any other number goes through
-`str::parse::<f64>`. The digits of an exponent wrap around a `u64`, and the
-difference with the digits behind the point around an `i64`, so an exponent
-of any length is read without an overflow, and the limit of four digits
-keeps a wrapped one out of the multiplication. A number that would be
-infinite is refused, and one too small for an `f64` is read as zero.
+or past -2^63 among them. It checks the grammar: an optional minus sign, then
+a zero or digits that do not start with a zero, an optional point with at
+least one digit, and an optional `e` or `E` with an optional sign and at
+least one digit. `places` reads the digits behind the point. `group` loads
+eight bytes as a little-endian `u64`, counts the digits at its start, and
+turns them into their value with three multiplications. `places` reads one
+group and, when all eight bytes are digits, a second one of any count. A
+shorter fraction and the digits after the second group go through `digits`.
+`exponent` reads the digits of the exponent with `group` or, near the end of
+the text, with `digits`, and gives no value when there are more than four of
+them.
+
+A number without a sign, a point, and an exponent that fits a `u64` is
+`Number::Unsigned`. Every other number is `Number::Float`, the `f64` nearest
+to the decimal text. The digits without the point are a whole number, and
+the exponent less the count of digits behind the point is the power of ten
+that it is multiplied by. `decimal` takes the first row that applies, and
+puts the sign into the bits of the result.
+
+| Number | Conversion |
+| --- | --- |
+| At most 15 digits, the zeros in front among them, and a power from -22 to 22 | One multiplication or division of two `f64` by the power in the table `TENS` |
+| At most 19 digits after the zeros in front | `nearest` of the module `float` |
+| Any other number, and one that `nearest` leaves undecided | `str::parse::<f64>` |
+
+In the first row both numbers are exact as an `f64`, so the one operation
+rounds to the nearest `f64`. An exponent of more than four digits always goes
+to the last row, so no exponent overflows.
+
+`nearest` follows the method of Eisel and Lemire. It shifts the digits up to
+the highest bit of a `u64` and multiplies them by the 128 bits of `POWERS`
+for the power of ten. `wide` holds the upper 128 bits of the 192-bit product.
+From its highest set bit on, the first 53 bits are the significand, the next
+bit is half of its last place, and `rest` holds the bits below. The powers
+from 0 to 55 are exact in `POWERS`, and every other one is cut off after 128
+bits, so the true product lies less than two units of the last bit above
+`wide`. For a negative power, `wide` is one unit greater, so that a product
+exactly on a boundary leaves a `rest` of zero although its power is cut off.
+With a `rest` of all zeros or all ones, the true product could lie on either
+side of a boundary, and `nearest` returns `None`.
+
+A power from -27 to 27 is decided in every case. 5^27 is below 2^63, so a
+product that is not exactly on a boundary is more than two units away from it,
+and a `rest` of zero means that the number is exactly on one. Halfway between
+two `f64`, the even one is taken. `nearest` also returns `None` for a result
+below the least normal `f64` or past the greatest one. The binary exponent
+comes from the power times 217706, shifted right by 16 bits, which is the
+power times the logarithm of 10 to base 2, rounded down, for every power of
+the table.
+
+A number that would be infinite is refused, and one too small for an `f64`
+is read as zero.
 
 `object` keeps its fields in a `Map`, so a repeated key keeps its last
 value, and an object is written back with its keys in order.
@@ -324,12 +377,14 @@ that does not write exactly one value.
 
 ## Tests
 
-`src/tests.rs` pins the layouts of the tables above, the
-even digit of a float between two shortest candidates and the digit of a
-power of two, the integers on both sides of 8 and of 16 digits, the offset
-that `find_special` returns for a special byte at every place of a word,
-the indentation, the numbers on both sides of the conditions under which
-the reader converts a float with one multiplication, the messages and
-offsets of the refusals, those of `to_value` among them, both sides of the
-nesting limit, the quotes around the keys, and the methods of `Value` and
-`Map`.
+`src/tests.rs` pins the layouts of the tables above, the even digit of a float
+between two shortest candidates and the digit of a power of two, the integers
+on both sides of 8 and of 16 digits, the offset that `find_special` returns
+for a special byte at every place of a word, the indentation, the numbers on
+both sides of the conditions under which the reader converts a float with one
+multiplication or with `nearest`, the floats halfway between two others and
+those below the least normal one, the agreement with `str::parse::<f64>` for 2
+to 21 digits and the exponents from -345 to 310, the text of every short
+length between two escapes, the messages and offsets of the refusals, those of
+`to_value` among them, both sides of the nesting limit, the quotes around the
+keys, and the methods of `Value` and `Map`.

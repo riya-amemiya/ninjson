@@ -499,6 +499,81 @@ fn a_number_past_fifty_three_bits_is_read_as_the_nearest_float() {
 }
 
 #[test]
+fn a_number_halfway_between_two_floats_is_read_as_the_even_one() {
+    assert_eq!(
+        parse("9007199254740995.0"),
+        Ok(float(9_007_199_254_740_996.0))
+    );
+    assert_eq!(
+        parse("-900719925474099.3e1"),
+        Ok(float(-9_007_199_254_740_992.0))
+    );
+    assert_eq!(
+        parse("1801439850948198600e-2"),
+        Ok(float(18_014_398_509_481_984.0))
+    );
+}
+
+#[test]
+fn a_number_just_past_the_middle_of_two_floats_is_read_as_the_nearer_one() {
+    assert_eq!(
+        parse("9007199254740992.999"),
+        Ok(float(9_007_199_254_740_992.0))
+    );
+    assert_eq!(
+        parse("9007199254740993.001"),
+        Ok(float(9_007_199_254_740_994.0))
+    );
+}
+
+#[test]
+fn the_zeros_in_front_of_a_fraction_do_not_count_as_digits() {
+    assert_eq!(
+        parse("0.00000000000000000000001234567890123456789"),
+        parse("1.234567890123456789e-23")
+    );
+}
+
+#[test]
+fn a_number_below_the_least_normal_float_is_read_as_the_nearest_one() {
+    assert_eq!(
+        parse("4.9406564584124654e-324"),
+        Ok(float(f64::from_bits(1)))
+    );
+    assert_eq!(
+        parse("2.2250738585072011e-308"),
+        Ok(float(f64::from_bits(0x000f_ffff_ffff_ffff)))
+    );
+    assert_eq!(
+        parse("2.2250738585072014e-308"),
+        Ok(float(f64::MIN_POSITIVE))
+    );
+}
+
+#[test]
+fn the_digits_of_a_number_are_read_as_the_standard_library_reads_them() {
+    let mut digits = 0x9e37_79b9_7f4a_7c15_u64;
+    for power in -345..=310 {
+        for length in 1..=20 {
+            digits = digits
+                .wrapping_mul(0x5851_f42d_4c95_7f2d)
+                .wrapping_add(0x1405_7b7e_f767_814f);
+            let mut text = digits.to_string();
+            text.truncate(length);
+            text.insert(length / 3 + 1, '.');
+            text.push_str("5e");
+            text.push_str(&power.to_string());
+            let expected = text.parse::<f64>().unwrap();
+            assert_eq!(
+                parse(&text).ok(),
+                expected.is_finite().then_some(float(expected)),
+                "{text}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_power_of_ten_up_to_the_twenty_second_is_read_exactly() {
     assert_eq!(parse("1e22"), Ok(float(1e22)));
     assert_eq!(parse("1e-22"), Ok(float(1e-22)));
@@ -566,6 +641,38 @@ fn the_escapes_of_a_string_are_decoded() {
 }
 
 #[test]
+fn escapes_in_a_row_are_decoded_in_their_order() {
+    assert_eq!(
+        parse(r#""\n\\\u0041\ud83d\ude00\t\"""#),
+        Ok(Value::from("\n\\A\u{1f600}\t\""))
+    );
+}
+
+#[test]
+fn the_text_between_two_escapes_is_kept_at_every_length() {
+    for length in 0..=20 {
+        for letter in ["a", "\u{e9}", "\u{3042}", "\u{1f600}"] {
+            let text = format!("{}{}", "b".repeat(length % 5), letter.repeat(length));
+            assert_eq!(
+                parse(&format!("\"\\n{text}\\t{text}\"")),
+                Ok(Value::String(format!("\n{text}\t{text}")))
+            );
+        }
+    }
+}
+
+#[test]
+fn a_string_with_an_escape_holds_nothing_of_the_one_before_it() {
+    assert_eq!(
+        parse(r#"["first\n","\t"]"#),
+        Ok(Value::Array(vec![
+            Value::from("first\n"),
+            Value::from("\t")
+        ]))
+    );
+}
+
+#[test]
 fn a_four_digit_escape_is_decoded_in_either_case_of_its_digits() {
     assert_eq!(
         parse(r#""\u00e9\u00E9\u3042""#),
@@ -600,6 +707,7 @@ fn an_escape_that_json_does_not_have_is_refused() {
     assert_eq!(refusal(r#""\x""#), "invalid escape at byte 2");
     assert_eq!(refusal(r#""\u12""#), "invalid \\u escape at byte 3");
     assert_eq!(refusal(r#""\u+123""#), "invalid \\u escape at byte 3");
+    assert_eq!(refusal(r#""\u123g""#), "invalid \\u escape at byte 3");
 }
 
 #[test]
