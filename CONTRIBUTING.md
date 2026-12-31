@@ -34,8 +34,9 @@ target `compare` for 10 minutes, and CodeQL checks every pull request to `main`.
 ## Tests
 
 `src/tests.rs` pins the bytes that the writer produces and the texts, messages,
-and offsets that the reader refuses. The benchmark and the fuzz target compare
-the crate with `serde_json`.
+and offsets that the reader refuses, and `cargo test` also runs the examples of
+the doc comments. The benchmark and the fuzz target compare the crate with
+`serde_json`.
 
 ## Pull requests
 
