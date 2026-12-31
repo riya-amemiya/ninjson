@@ -72,10 +72,8 @@ fn escaped(out: &mut [u8; 48], bytes: &[u8]) -> usize {
     len
 }
 
-fn quoted(buf: &mut Vec<u8>, text: &str) {
+fn content(buf: &mut Vec<u8>, text: &str) {
     let bytes = text.as_bytes();
-    buf.reserve(bytes.len() + 2);
-    buf.push(b'"');
     if let Some(at) = find_special(bytes) {
         let (plain, rest) = bytes.split_at(at);
         let (words, tail) = rest.as_chunks::<8>();
@@ -96,6 +94,12 @@ fn quoted(buf: &mut Vec<u8>, text: &str) {
     } else {
         buf.extend_from_slice(bytes);
     }
+}
+
+fn quoted(buf: &mut Vec<u8>, text: &str) {
+    buf.reserve(text.len() + 2);
+    buf.push(b'"');
+    content(buf, text);
     buf.push(b'"');
 }
 
@@ -291,6 +295,25 @@ impl<'a> Out<'a> {
     }
 }
 
+pub struct KeyOut<'a> {
+    buf: &'a mut Vec<u8>,
+}
+
+impl KeyOut<'_> {
+    pub fn unsigned(&mut self, value: u64) {
+        unsigned(self.buf, value);
+    }
+
+    pub fn signed(&mut self, value: i64) {
+        signed(self.buf, value);
+    }
+
+    #[inline]
+    pub fn string(&mut self, text: &str) {
+        content(self.buf, text);
+    }
+}
+
 pub struct Object<'o, 'a> {
     out: &'o mut Out<'a>,
     filled: bool,
@@ -300,10 +323,11 @@ impl Object<'_, '_> {
     pub fn field<K: Key + ?Sized, T: ToJson + ?Sized>(&mut self, key: &K, value: &T) -> &mut Self {
         self.out.next(self.filled);
         self.filled = true;
-        key.key(self.out);
+        self.out.buf.push(b'"');
+        key.key(&mut KeyOut { buf: self.out.buf });
         self.out
             .buf
-            .extend_from_slice(if self.out.pretty { b": " } else { b":" });
+            .extend_from_slice(if self.out.pretty { b"\": " } else { b"\":" });
         value.to_json(self.out);
         self
     }
@@ -340,7 +364,7 @@ pub trait ToJson {
 }
 
 pub trait Key {
-    fn key(&self, out: &mut Out<'_>);
+    fn key(&self, out: &mut KeyOut<'_>);
 }
 
 impl<T: ToJson + ?Sized> ToJson for &T {
@@ -350,7 +374,7 @@ impl<T: ToJson + ?Sized> ToJson for &T {
 }
 
 impl<K: Key + ?Sized> Key for &K {
-    fn key(&self, out: &mut Out<'_>) {
+    fn key(&self, out: &mut KeyOut<'_>) {
         (**self).key(out);
     }
 }
@@ -383,7 +407,8 @@ impl ToJson for str {
 }
 
 impl Key for str {
-    fn key(&self, out: &mut Out<'_>) {
+    #[inline]
+    fn key(&self, out: &mut KeyOut<'_>) {
         out.string(self);
     }
 }
@@ -395,7 +420,8 @@ impl ToJson for String {
 }
 
 impl Key for String {
-    fn key(&self, out: &mut Out<'_>) {
+    #[inline]
+    fn key(&self, out: &mut KeyOut<'_>) {
         out.string(self);
     }
 }
@@ -416,10 +442,8 @@ macro_rules! whole {
             }
 
             impl Key for $narrow {
-                fn key(&self, out: &mut Out<'_>) {
-                    out.buf.push(b'"');
+                fn key(&self, out: &mut KeyOut<'_>) {
                     out.$write(*self as $wide);
-                    out.buf.push(b'"');
                 }
             }
         )+
