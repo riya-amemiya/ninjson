@@ -43,7 +43,9 @@ cargo +nightly fuzz run compare -- -runs=100000
 - `parse` takes the JSON of RFC 8259 with at most 127 nested arrays and
   objects. A crafted text never causes a panic, a stack overflow, or work that
   grows faster than the text.
-- Source files carry no comments. Add one only when the maintainer asks for it.
+- Every public item carries a doc comment that says what it does and when it
+  returns an error. Source files carry no other comment. Add one only when the
+  maintainer asks for it.
 - Clippy pedantic passes with `-D warnings`. The lints that are off stand in
   `[lints.clippy]` of `Cargo.toml`, and no file adds an `#[allow]`.
 - Code, tests, commits, and documentation are in English. Characters outside

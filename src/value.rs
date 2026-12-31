@@ -9,14 +9,24 @@ const TENS: [f64; 23] = [
     1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
 ];
 
+/// A number of a JSON text.
+///
+/// [`parse`] gives every number one of the three forms, so two numbers of equal
+/// value in different forms, such as `1` and `1.0`, are not equal.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Number {
+    /// A whole number from 0 to `u64::MAX`, written without a fraction or an exponent.
     Unsigned(u64),
+    /// A whole number from `i64::MIN` to -1, written without a fraction or an
+    /// exponent.
     Signed(i64),
+    /// Any other number, as the nearest `f64`.
     Float(f64),
 }
 
 impl Number {
+    /// Returns the number as an `f64`, which is the nearest one for an integer past
+    /// 2^53.
     #[must_use]
     pub fn as_f64(self) -> f64 {
         match self {
@@ -37,17 +47,40 @@ impl ToJson for Number {
     }
 }
 
+/// A JSON text as a tree.
+///
+/// [`parse`] nests at most 127 arrays and objects. Writing, comparing, cloning,
+/// and dropping a value recurse once for each level, so a value that code nests
+/// many thousand levels deep can overflow the stack.
+///
+/// ```
+/// use ninjson::{Value, parse, to_string};
+///
+/// let mut header = parse(r#"{"typ":"JWT","alg":"RS256"}"#)?;
+/// assert_eq!(header.get("alg").and_then(Value::as_str), Some("RS256"));
+/// assert!(header.set("alg", Value::from("HS256")));
+/// assert_eq!(to_string(&header), r#"{"alg":"HS256","typ":"JWT"}"#);
+/// # Ok::<(), ninjson::Error>(())
+/// ```
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
+    /// `null`.
     Null,
+    /// `true` or `false`.
     Bool(bool),
+    /// A number.
     Number(Number),
+    /// A string, with its escapes decoded.
     String(String),
+    /// An array.
     Array(Vec<Value>),
+    /// An object.
     Object(Map),
 }
 
 impl Value {
+    /// Returns the value of a field, or `None` when the object has no such field and
+    /// when the value is not an object.
     #[must_use]
     pub fn get(&self, key: &str) -> Option<&Value> {
         match self {
@@ -56,6 +89,7 @@ impl Value {
         }
     }
 
+    /// Returns the text of a string, or `None` for any other value.
     #[must_use]
     pub fn as_str(&self) -> Option<&str> {
         match self {
@@ -64,6 +98,10 @@ impl Value {
         }
     }
 
+    /// Adds a field to an object, or replaces its value, and returns `true`.
+    ///
+    /// `null` becomes an object with that field. Any other value stays as it is, and
+    /// the result is `false`.
     #[must_use]
     pub fn set(&mut self, key: &str, value: Value) -> bool {
         if matches!(self, Value::Null) {
@@ -121,6 +159,14 @@ impl ToJson for Value {
     }
 }
 
+/// The reason for which a text is not read, and where.
+///
+/// `Display` writes the reason and the offset in bytes at which reading stopped.
+///
+/// ```
+/// let error = ninjson::parse("[1,]").unwrap_err();
+/// assert_eq!(error.to_string(), "expected a value at byte 3");
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Error {
     message: &'static str,
@@ -463,6 +509,16 @@ impl Reader<'_> {
     }
 }
 
+/// Reads a JSON text.
+///
+/// It accepts the JSON of RFC 8259 with at most 127 nested arrays and objects. A
+/// repeated key keeps its last value.
+///
+/// # Errors
+///
+/// Returns an [`Error`] when the text is not JSON, holds bytes after its value,
+/// nests a 128th array or object, holds a number too large for an `f64`, or
+/// escapes a surrogate that is not half of a pair.
 pub fn parse(text: &str) -> Result<Value, Error> {
     let mut reader = Reader { text, at: 0 };
     let value = reader.value(DEEPEST, std::convert::identity)?;
@@ -474,6 +530,23 @@ pub fn parse(text: &str) -> Result<Value, Error> {
     }
 }
 
+/// Returns the [`Value`] that [`parse`] reads from the compact JSON of a value.
+///
+/// ```
+/// use std::collections::BTreeMap;
+///
+/// use ninjson::{Value, to_value};
+///
+/// let sizes = BTreeMap::from([("a.txt", 120_u64)]);
+/// assert_eq!(to_value(&sizes)?.get("a.txt"), Some(&Value::from(120)));
+/// # Ok::<(), ninjson::Error>(())
+/// ```
+///
+/// # Errors
+///
+/// Returns the [`Error`] of [`parse`], with an offset into the compact JSON, when
+/// the value nests more than 127 arrays and objects, or when a
+/// [`to_json`](ToJson::to_json) does not write exactly one value.
 pub fn to_value<T: ToJson + ?Sized>(value: &T) -> Result<Value, Error> {
     parse(&to_string(value))
 }
