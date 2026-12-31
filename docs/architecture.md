@@ -2,12 +2,15 @@
 
 `ninjson` writes values as JSON and reads a JSON text into a tree
 of values. It depends on no crate and has no `unsafe`. The crate root
-exports the public items, and its three modules are private.
+exports the public items. The module `map` is public for the iterators of
+`Map`, and the other three modules are private.
 
 ```mermaid
 flowchart TD
-    lib["lib: the public items"] --> write["write: ToJson, Key, Out, Object, Array, append, to_string"]
+    lib["lib: the public items"] --> write["write: ToJson, Key, Out, KeyOut, Object, Array, append, to_string"]
     lib --> value["value: Value, Number, Error, parse, to_value"]
+    lib --> map["map: Map, Iter, IntoIter"]
+    value -- "the fields of an object" --> map
     value -- "find_special, to_string" --> write
     write -- "shortest" --> float["float: Shortest, POWERS"]
 ```
@@ -16,7 +19,7 @@ The bytes that the writer produces for a value are the bytes that
 serde_json 1.0.157 produces for it, in compact and in indented form.
 
 Other programs read the text that a caller writes, so `float`, `quoted`,
-`escaped`, and `Out::line` in `src/write.rs` and `shortest` in
+`content`, `escaped`, and `Out::line` in `src/write.rs` and `shortest` in
 `src/float.rs` keep their layout. A whole float ends in `.0`, and a float
 below 1e-5 or from 1e16 on takes an exponent. The digits of a float are the
 fewest that read back as the same value and the closest to it among those,
@@ -49,13 +52,16 @@ one statement, `out.object().field("path", self.path).field("line",
 &self.line);`, and the object closes at its end. `field` and `item` write a
 comma before every entry but the first. In indented output they also start
 a new line with two spaces for each open container before the entry,
-`field` puts `": "` between the key and the value in place of `":"`, and the
-closing bracket of a container that holds an entry goes on a line of its
-own. An empty container is `{}` or `[]` in both forms.
+`field` puts a colon and a space between the key and the value in place of
+the colon, and the closing bracket of a container that holds an entry goes on
+a line of its own. An empty container is `{}` or `[]` in both forms.
 
-A key implements `Key`. `str` and `String` write the quoted text, and the
-integer types write their digits between quotes, so a `BTreeMap<u16, u64>`
-is written as an object.
+A key implements `Key`, whose `key` receives a `KeyOut` in place of the
+`Out`. `field` writes the quote before the key and the quote after it, and
+the methods `string`, `unsigned`, and `signed` of `KeyOut` add escaped text
+and digits between them, so a key is one string whatever its `key` calls.
+`str` and `String` write their text, and the integer types their digits, so a
+`BTreeMap<u16, u64>` is written as an object.
 
 | Type | Written as |
 | --- | --- |
@@ -65,7 +71,7 @@ is written as an object.
 | `str`, `String`, `Cow<str>` | A string |
 | `Option<T>` | The value, or `null` |
 | `[T]`, `Vec<T>` | An array |
-| `BTreeMap<K, V>` | An object with its keys in the order of the map |
+| `BTreeMap<K, V>`, `Map` | An object with its keys in the order of the map |
 | `Value`, `Number` | The value they hold |
 | `&T` | What `T` writes |
 
@@ -83,18 +89,20 @@ lowest marked byte and never below it, so the trailing zeros of the mask
 divided by 8 are the offset of the first special byte. The bytes after the
 last full word are checked one by one.
 
-`quoted` reserves room for the string and its quotes, and appends a string
-without a special byte in one piece. Otherwise it appends the bytes before
-the first special byte and goes over the rest in words of eight bytes. The
-words without a special byte wait in a run that one `extend_from_slice`
-appends. `escaped` writes a word with a special byte into a buffer of 48
-bytes on the stack. For each byte of the word it stores six bytes there,
-which are the byte itself or a backslash, the letter of the escape from the
-table `ESCAPES`, and `00` with the two hexadecimal digits of the byte, and
-it advances by 1 of them for a plain byte, by 2 for an escape with a letter,
-and by all 6 for a `\u` escape. The next byte overwrites what the last one
-did not use, so the loop over the word has no branch that depends on its
-bytes. The bytes after the last full word go through `escaped` the same way.
+`quoted` reserves room for the string and its quotes, and writes the quotes
+around `content`, which `KeyOut::string` calls without them. `content`
+appends a string without a special byte in one piece. Otherwise it appends
+the bytes before the first special byte and goes over the rest in words of
+eight bytes. The words without a special byte wait in a run that one
+`extend_from_slice` appends. `escaped` writes a word with a special byte
+into a buffer of 48 bytes on the stack. For each byte of the word it stores
+six bytes there, which are the byte itself or a backslash, the letter of the
+escape from the table `ESCAPES`, and `00` with the two hexadecimal digits of
+the byte, and it advances by 1 of them for a plain byte, by 2 for an escape
+with a letter, and by all 6 for a `\u` escape. The next byte overwrites what
+the last one did not use, so the loop over the word has no branch that
+depends on its bytes. The bytes after the last full word go through
+`escaped` the same way.
 
 | Byte | Escape |
 | --- | --- |
@@ -268,7 +276,7 @@ of any length is read without an overflow, and the limit of four digits
 keeps a wrapped one out of the multiplication. A number that would be
 infinite is refused, and one too small for an `f64` is read as zero.
 
-`object` keeps its fields in a `BTreeMap`, so a repeated key keeps its last
+`object` keeps its fields in a `Map`, so a repeated key keeps its last
 value, and an object is written back with its keys in order.
 
 `Error` holds a message and the byte offset where reading stopped, and is
@@ -301,10 +309,18 @@ an object first, and returns `false` without a change for any other value.
 `From` builds a value from a `u64`, a `&str`, a `String`, or an array of
 pairs of a key and a value, which becomes an object.
 
+`Object` holds a `Map`, a `BTreeMap` from `String` to `Value` in a private
+field. Its methods, its iterators `Iter` and `IntoIter`, and its `Debug` show
+no type of `std::collections`, so the fields can be stored another way without
+a change of the public items. `Iter` gives a key as `&str` for the same reason.
+
 `Value` implements `ToJson`. `to_value` gives the `Value` of anything that
 does, by writing it and reading the text back, so its objects hold their
 keys in order, while a `to_json` that opens an object writes the keys in the
-order of its `field` calls.
+order of its `field` calls. When `parse` refuses the text, `to_value` returns
+that `Error`, whose offset counts the bytes of the compact text. This happens
+to a value with more than 127 nested arrays and objects, and to a `to_json`
+that does not write exactly one value.
 
 ## Tests
 
@@ -314,5 +330,6 @@ power of two, the integers on both sides of 8 and of 16 digits, the offset
 that `find_special` returns for a special byte at every place of a word,
 the indentation, the numbers on both sides of the conditions under which
 the reader converts a float with one multiplication, the messages and
-offsets of the refusals, both sides of the nesting limit, and the methods of
-`Value`.
+offsets of the refusals, those of `to_value` among them, both sides of the
+nesting limit, the quotes around the keys, and the methods of `Value` and
+`Map`.
