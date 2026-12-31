@@ -219,6 +219,12 @@ fn float(buf: &mut Vec<u8>, value: f64) {
     }
 }
 
+/// The place that a value writes itself to.
+///
+/// [`ToJson::to_json`] receives it and calls one of its methods once, because
+/// one value is one JSON text. A value that calls none or more than one of them
+/// leaves a text that is not JSON. [`parse`](crate::parse) refuses that text, and
+/// [`to_value`](crate::to_value) returns the error.
 pub struct Out<'a> {
     buf: &'a mut Vec<u8>,
     pretty: bool,
@@ -226,31 +232,62 @@ pub struct Out<'a> {
 }
 
 impl<'a> Out<'a> {
+    /// Writes `null`.
     pub fn null(&mut self) {
         self.buf.extend_from_slice(b"null");
     }
 
+    /// Writes `true` or `false`.
     pub fn bool(&mut self, value: bool) {
         self.buf
             .extend_from_slice(if value { b"true" } else { b"false" });
     }
 
+    /// Writes an integer in decimal digits.
     pub fn unsigned(&mut self, value: u64) {
         unsigned(self.buf, value);
     }
 
+    /// Writes an integer in decimal digits, with a minus sign when it is negative.
     pub fn signed(&mut self, value: i64) {
         signed(self.buf, value);
     }
 
+    /// Writes a number with the fewest digits that read back as the same `f64`.
+    ///
+    /// A whole number ends in `.0`. A number below 1e-5 or from 1e16 on takes an
+    /// exponent, such as `1e-6` and `1e+16`. NaN and the infinities, which JSON does
+    /// not have, are written as `null`.
     pub fn float(&mut self, value: f64) {
         float(self.buf, value);
     }
 
+    /// Writes a string between quotes.
+    ///
+    /// The quote, the backslash, and the characters below U+0020 are escaped, and
+    /// every other character is written as it is.
     pub fn string(&mut self, text: &str) {
         quoted(self.buf, text);
     }
 
+    /// Opens an object, which closes when the returned [`Object`] is dropped.
+    ///
+    /// ```
+    /// use ninjson::{Out, ToJson, to_string};
+    ///
+    /// struct Point {
+    ///     x: i64,
+    ///     y: i64,
+    /// }
+    ///
+    /// impl ToJson for Point {
+    ///     fn to_json(&self, out: &mut Out<'_>) {
+    ///         out.object().field("x", &self.x).field("y", &self.y);
+    ///     }
+    /// }
+    ///
+    /// assert_eq!(to_string(&Point { x: 3, y: -4 }), r#"{"x":3,"y":-4}"#);
+    /// ```
     pub fn object(&mut self) -> Object<'_, 'a> {
         self.open(b'{');
         Object {
@@ -259,6 +296,21 @@ impl<'a> Out<'a> {
         }
     }
 
+    /// Opens an array, which closes when the returned [`Array`] is dropped.
+    ///
+    /// ```
+    /// use ninjson::{Out, ToJson, to_string};
+    ///
+    /// struct Point(i64, i64);
+    ///
+    /// impl ToJson for Point {
+    ///     fn to_json(&self, out: &mut Out<'_>) {
+    ///         out.array().item(&self.0).item(&self.1);
+    ///     }
+    /// }
+    ///
+    /// assert_eq!(to_string(&Point(3, -4)), "[3,-4]");
+    /// ```
     pub fn array(&mut self) -> Array<'_, 'a> {
         self.open(b'[');
         Array {
@@ -295,31 +347,46 @@ impl<'a> Out<'a> {
     }
 }
 
+/// The place that a key writes its text to.
+///
+/// [`Object::field`] writes the quotes, and the methods add text between them,
+/// so a key is one JSON string whatever its [`Key::key`] calls. A key that calls
+/// no method is the empty string.
 pub struct KeyOut<'a> {
     buf: &'a mut Vec<u8>,
 }
 
 impl KeyOut<'_> {
+    /// Adds the decimal digits of an integer to the key.
     pub fn unsigned(&mut self, value: u64) {
         unsigned(self.buf, value);
     }
 
+    /// Adds the decimal digits of an integer to the key, after a minus sign when it
+    /// is negative.
     pub fn signed(&mut self, value: i64) {
         signed(self.buf, value);
     }
 
+    /// Adds text to the key, with the escapes of [`Out::string`] and without quotes.
     #[inline]
     pub fn string(&mut self, text: &str) {
         content(self.buf, text);
     }
 }
 
+/// An open object, which [`Out::object`] returns. Dropping it writes the closing
+/// brace.
 pub struct Object<'o, 'a> {
     out: &'o mut Out<'a>,
     filled: bool,
 }
 
 impl Object<'_, '_> {
+    /// Writes a key and its value.
+    ///
+    /// The fields keep the order of the calls. A key that is written twice stays
+    /// twice in the text.
     pub fn field<K: Key + ?Sized, T: ToJson + ?Sized>(&mut self, key: &K, value: &T) -> &mut Self {
         self.out.next(self.filled);
         self.filled = true;
@@ -339,12 +406,15 @@ impl Drop for Object<'_, '_> {
     }
 }
 
+/// An open array, which [`Out::array`] returns. Dropping it writes the closing
+/// bracket.
 pub struct Array<'o, 'a> {
     out: &'o mut Out<'a>,
     filled: bool,
 }
 
 impl Array<'_, '_> {
+    /// Writes the next item.
     pub fn item<T: ToJson + ?Sized>(&mut self, value: &T) -> &mut Self {
         self.out.next(self.filled);
         self.filled = true;
@@ -359,11 +429,52 @@ impl Drop for Array<'_, '_> {
     }
 }
 
+/// A value that writes itself as JSON.
+///
+/// The crate implements it for `bool`, `f64`, the integers of up to 64 bits,
+/// `str`, `String`, `Cow<str>`, `Option`, slices, `Vec`, `BTreeMap`,
+/// [`Value`](crate::Value), [`Number`](crate::Number), [`Map`](crate::Map), and
+/// references to them. `None` is written as `null`. [`Out::object`] shows an
+/// implementation for a struct.
 pub trait ToJson {
+    /// Writes the value with one call of a method of `out`, or of the `to_json` of
+    /// another value.
     fn to_json(&self, out: &mut Out<'_>);
 }
 
+/// The key of a field.
+///
+/// The crate implements it for `str`, `String`, the integers of up to 64 bits,
+/// and references to them.
+///
+/// ```
+/// use std::collections::BTreeMap;
+///
+/// use ninjson::{Key, KeyOut, to_string};
+///
+/// #[derive(PartialEq, Eq, PartialOrd, Ord)]
+/// struct Port {
+///     host: &'static str,
+///     number: u16,
+/// }
+///
+/// impl Key for Port {
+///     fn key(&self, out: &mut KeyOut<'_>) {
+///         out.string(self.host);
+///         out.string(":");
+///         out.unsigned(self.number.into());
+///     }
+/// }
+///
+/// let port = Port {
+///     host: "localhost",
+///     number: 443,
+/// };
+/// let open = BTreeMap::from([(port, true)]);
+/// assert_eq!(to_string(&open), r#"{"localhost:443":true}"#);
+/// ```
 pub trait Key {
+    /// Writes the text of the key, without the quotes around it.
     fn key(&self, out: &mut KeyOut<'_>);
 }
 
@@ -477,6 +588,15 @@ impl<K: Key, V: ToJson> ToJson for BTreeMap<K, V> {
     }
 }
 
+/// Adds the compact JSON of a value to the end of a buffer.
+///
+/// A caller that writes many values clears and reuses one buffer.
+///
+/// ```
+/// let mut line = b"data: ".to_vec();
+/// ninjson::append(&mut line, &[1, 2][..]);
+/// assert_eq!(line, b"data: [1,2]");
+/// ```
 pub fn append<T: ToJson + ?Sized>(buf: &mut Vec<u8>, value: &T) {
     value.to_json(&mut Out {
         buf,
@@ -485,6 +605,8 @@ pub fn append<T: ToJson + ?Sized>(buf: &mut Vec<u8>, value: &T) {
     });
 }
 
+/// Adds the indented JSON of a value to the end of a buffer, in the layout of
+/// [`to_string_pretty`].
 pub fn append_pretty<T: ToJson + ?Sized>(buf: &mut Vec<u8>, value: &T) {
     value.to_json(&mut Out {
         buf,
@@ -498,6 +620,12 @@ fn text(buf: Vec<u8>) -> String {
         .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned())
 }
 
+/// Returns the compact JSON of a value, without a space or a line break between
+/// its parts.
+///
+/// ```
+/// assert_eq!(ninjson::to_string(&["a\nb"][..]), r#"["a\nb"]"#);
+/// ```
 #[must_use]
 pub fn to_string<T: ToJson + ?Sized>(value: &T) -> String {
     let mut buf = Vec::new();
@@ -505,6 +633,16 @@ pub fn to_string<T: ToJson + ?Sized>(value: &T) -> String {
     text(buf)
 }
 
+/// Returns the indented JSON of a value.
+///
+/// Every field and item goes on a line of its own, after two spaces for each
+/// object and array around it. An empty object is `{}` and an empty array `[]`.
+/// The text does not end in a line break.
+///
+/// ```
+/// let ports = [80, 443];
+/// assert_eq!(ninjson::to_string_pretty(&ports[..]), "[\n  80,\n  443\n]");
+/// ```
 #[must_use]
 pub fn to_string_pretty<T: ToJson + ?Sized>(value: &T) -> String {
     let mut buf = Vec::new();
