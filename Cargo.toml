@@ -5,6 +5,8 @@ edition = "2024"
 description = "JSON writer with compact and indented output and JSON reader into a value tree, without dependencies"
 license = "MIT"
 repository = "https://github.com/riya-amemiya/ninjson"
+keywords = ["json", "parser", "writer", "serialize", "pretty-print"]
+categories = ["encoding", "parser-implementations"]
 exclude = [
     "/.clusterfuzzlite",
     "/.github",
