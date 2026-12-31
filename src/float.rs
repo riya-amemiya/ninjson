@@ -1,7 +1,7 @@
 use std::hint::select_unpredictable;
 
-const LIMBS: usize = 13;
-const SMALLEST: usize = 293;
+const LIMBS: usize = 15;
+const SMALLEST: usize = 342;
 const LARGEST: usize = 324;
 const HIDDEN: u64 = 1 << 52;
 const SHORT: u64 = 1_000_000_000_000_000;
@@ -173,4 +173,27 @@ pub(crate) fn shortest(value: f64) -> Shortest {
     } else {
         regular(fraction | HIDDEN, raw - 1075)
     }
+}
+
+pub(crate) fn nearest(digits: u64, power: i64) -> Option<f64> {
+    if digits == 0 {
+        return Some(0.0);
+    }
+    let &[high, low] = POWERS.get(power.wrapping_add(SMALLEST as i64) as usize)?;
+    let zeros = digits.leading_zeros();
+    let value = u128::from(digits << zeros);
+    let wide = u128::from(high) * value + ((u128::from(low) * value) >> 64) + u128::from(power < 0);
+    let top = (wide >> 127) as u32;
+    let unit = 1 << (55 - top);
+    let rest = wide << (55 - top);
+    let exponent = ((power * 217_706) >> 16) + 1086 + i64::from(top) - i64::from(zeros);
+    if (rest.wrapping_add(unit) <= unit && !(-27..=27).contains(&power))
+        || !(1..=2046).contains(&exponent)
+    {
+        return None;
+    }
+    let twice = (wide >> (73 + top)) as u64;
+    let up = twice & u64::from(rest != 0 || twice & 2 != 0);
+    let bits = ((exponent as u64 - 1) << 52) + (twice >> 1) + up;
+    Some(f64::from_bits(bits)).filter(|value| value.is_finite())
 }

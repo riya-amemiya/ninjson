@@ -1,13 +1,53 @@
 use std::fmt;
 
+use crate::float::nearest;
 use crate::map::Map;
-use crate::write::{Out, ToJson, find_special, to_string};
+use crate::write::{HEX, HIGH, ONES, Out, ToJson, find_special, to_string};
 
 const DEEPEST: usize = 128;
+const HALVES: u64 = 0x0000_00ff_0000_00ff;
+const PLACES: [u64; 9] = [
+    1,
+    10,
+    100,
+    1000,
+    10_000,
+    100_000,
+    1_000_000,
+    10_000_000,
+    100_000_000,
+];
 const TENS: [f64; 23] = [
     1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16,
     1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
 ];
+const LETTERS: [u8; 256] = letters();
+const NIBBLES: [u8; 256] = nibbles();
+
+const fn letters() -> [u8; 256] {
+    let mut table = [0; 256];
+    table[b'"' as usize] = b'"';
+    table[b'\\' as usize] = b'\\';
+    table[b'/' as usize] = b'/';
+    table[b'b' as usize] = 0x08;
+    table[b'f' as usize] = 0x0c;
+    table[b'n' as usize] = b'\n';
+    table[b'r' as usize] = b'\r';
+    table[b't' as usize] = b'\t';
+    table
+}
+
+const fn nibbles() -> [u8; 256] {
+    let mut table = [0xff; 256];
+    let mut value = 0;
+    while value < 16 {
+        let digit = HEX[value as usize];
+        table[digit as usize] = value;
+        table[digit.to_ascii_uppercase() as usize] = value;
+        value += 1;
+    }
+    table
+}
 
 /// A number of a JSON text.
 ///
@@ -181,6 +221,20 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+fn group(bytes: &[u8], from: usize) -> Option<(usize, u64)> {
+    let word = bytes.get(from..)?.first_chunk::<8>()?;
+    let word = u64::from_le_bytes(*word) ^ (ONES * 0x30);
+    let other = (word.wrapping_add(ONES * 0x76) | word) & HIGH;
+    let count = other.trailing_zeros() / 8;
+    let digits = word.unbounded_shl(64 - count * 8);
+    let pairs = digits.wrapping_mul(10).wrapping_add(digits >> 8);
+    let value = (pairs & HALVES)
+        .wrapping_mul((1_000_000 << 32) + 100)
+        .wrapping_add((pairs >> 16 & HALVES).wrapping_mul((10_000 << 32) + 1))
+        >> 32;
+    Some((count as usize, value))
+}
+
 fn digits(bytes: &[u8], from: usize, sum: u64) -> (usize, u64) {
     let mut at = from;
     let mut value = sum;
@@ -195,14 +249,44 @@ fn digits(bytes: &[u8], from: usize, sum: u64) -> (usize, u64) {
     (at, value)
 }
 
+fn places(bytes: &[u8], from: usize, sum: u64) -> (usize, u64) {
+    let Some((8, high)) = group(bytes, from) else {
+        return digits(bytes, from, sum);
+    };
+    let value = sum.wrapping_mul(PLACES[8]).wrapping_add(high);
+    let Some((count, low)) = group(bytes, from + 8) else {
+        return digits(bytes, from + 8, value);
+    };
+    digits(
+        bytes,
+        from + 8 + count,
+        value.wrapping_mul(PLACES[count]).wrapping_add(low),
+    )
+}
+
 #[inline(never)]
-fn closing(rest: &[u8]) -> Option<usize> {
-    find_special(rest).filter(|&found| rest.get(found) == Some(&b'"'))
+fn zeros(bytes: &[u8], from: usize) -> usize {
+    bytes
+        .iter()
+        .skip(from)
+        .take_while(|&&byte| byte == b'0')
+        .count()
+}
+
+#[inline(never)]
+fn closing(rest: &[u8]) -> Result<usize, usize> {
+    let found = find_special(rest).unwrap_or(rest.len());
+    if rest.get(found) == Some(&b'"') {
+        Ok(found)
+    } else {
+        Err(found)
+    }
 }
 
 struct Reader<'a> {
     text: &'a str,
     at: usize,
+    spare: String,
 }
 
 impl Reader<'_> {
@@ -238,15 +322,18 @@ impl Reader<'_> {
             Some(b't') => self.word("true").map(|()| put(Value::Bool(true))),
             Some(b'f') => self.word("false").map(|()| put(Value::Bool(false))),
             Some(b'"') => match self.plain() {
-                Some(text) => Ok(put(Value::String(text))),
-                None => self.decoded().map(|text| put(Value::String(text))),
+                Ok(text) => Ok(put(Value::String(text))),
+                Err(found) => self.decoded(found).map(|text| put(Value::String(text))),
             },
             Some(b'[') => self.array(depth).map(|items| put(Value::Array(items))),
             Some(b'{') => self.object(depth).map(|fields| put(Value::Object(fields))),
-            Some(b'-' | b'0'..=b'9') => match self.whole() {
-                Some(number) => Ok(put(Value::Number(number))),
-                None => self.decimal(|number| put(Value::Number(number))),
-            },
+            Some(b'-' | b'0'..=b'9') => {
+                let (point, whole) = digits(self.text.as_bytes(), self.first(), 0);
+                match self.whole(point, whole) {
+                    Some(number) => Ok(put(Value::Number(number))),
+                    None => self.decimal(point, whole, |number| put(Value::Number(number))),
+                }
+            }
             Some(_) => self.fail("expected a value"),
         }
     }
@@ -324,85 +411,87 @@ impl Reader<'_> {
     }
 
     #[inline]
-    fn plain(&mut self) -> Option<String> {
+    fn plain(&mut self) -> Result<String, usize> {
         let start = self.at + 1;
         let found = closing(self.text.as_bytes().get(start..).unwrap_or_default())?;
         self.at = start + found + 1;
-        Some(
-            self.text
-                .get(start..start + found)
-                .unwrap_or_default()
-                .to_owned(),
-        )
+        Ok(self
+            .text
+            .get(start..start + found)
+            .unwrap_or_default()
+            .to_owned())
     }
 
     #[inline(never)]
     fn string(&mut self) -> Result<String, Error> {
         match self.plain() {
-            Some(text) => Ok(text),
-            None => self.decoded(),
+            Ok(text) => Ok(text),
+            Err(found) => self.decoded(found),
         }
     }
 
     #[inline(never)]
-    fn decoded(&mut self) -> Result<String, Error> {
-        let mut built = String::new();
-        self.at += 1;
+    fn decoded(&mut self, plain: usize) -> Result<String, Error> {
+        let bytes = self.text.as_bytes();
+        let mut at = self.at + 1;
+        let mut found = plain;
+        self.spare.clear();
         loop {
-            let Some(found) = find_special(self.rest()) else {
-                self.at = self.text.len();
-                return self.fail("unterminated string");
-            };
-            let end = self.at + found;
-            built.push_str(self.text.get(self.at..end).unwrap_or_default());
-            self.at = end;
-            match self.peek() {
+            let rest = self.text.get(at..).unwrap_or_default();
+            if let Some(word) = rest.get(..8).filter(|_| found < 8) {
+                let end = self.spare.len() + found;
+                self.spare.push_str(word);
+                self.spare.truncate(end);
+            } else {
+                self.spare.push_str(rest.get(..found).unwrap_or_default());
+            }
+            at += found;
+            match bytes.get(at) {
+                Some(b'\\') => {}
                 Some(b'"') => {
-                    self.at += 1;
-                    return Ok(built);
+                    self.at = at + 1;
+                    return Ok(self.spare.clone());
                 }
-                Some(b'\\') => {
-                    self.at += 1;
-                    built.push(self.escape()?);
+                special => {
+                    self.at = at;
+                    return self.fail(if special.is_some() {
+                        "control character in a string"
+                    } else {
+                        "unterminated string"
+                    });
                 }
-                _ => return self.fail("control character in a string"),
             }
+            while bytes.get(at) == Some(&b'\\') {
+                let letter = bytes.get(at + 1).copied().unwrap_or_default();
+                let decoded = LETTERS[usize::from(letter)];
+                if decoded != 0 {
+                    self.spare.push(char::from(decoded));
+                    at += 2;
+                } else if letter == b'u' {
+                    self.at = at + 2;
+                    let decoded = self.unicode()?;
+                    self.spare.push(decoded);
+                    at = self.at;
+                } else {
+                    self.at = at + 1;
+                    return self.fail("invalid escape");
+                }
+            }
+            let rest = bytes.get(at..).unwrap_or_default();
+            found = find_special(rest).unwrap_or(rest.len());
         }
-    }
-
-    fn escape(&mut self) -> Result<char, Error> {
-        let decoded = match self.peek() {
-            Some(b'"') => '"',
-            Some(b'\\') => '\\',
-            Some(b'/') => '/',
-            Some(b'b') => '\u{8}',
-            Some(b'f') => '\u{c}',
-            Some(b'n') => '\n',
-            Some(b'r') => '\r',
-            Some(b't') => '\t',
-            Some(b'u') => {
-                self.at += 1;
-                return self.unicode();
-            }
-            _ => return self.fail("invalid escape"),
-        };
-        self.at += 1;
-        Ok(decoded)
     }
 
     fn hex4(&mut self) -> Result<u32, Error> {
-        let code = self.rest().get(..4).and_then(|digits| {
-            digits.iter().try_fold(0u32, |code, &byte| {
-                char::from(byte).to_digit(16).map(|digit| code * 16 + digit)
-            })
-        });
-        match code {
-            Some(code) => {
-                self.at += 4;
-                Ok(code)
-            }
-            None => self.fail("invalid \\u escape"),
+        let Some(digits) = self.rest().first_chunk::<4>() else {
+            return self.fail("invalid \\u escape");
+        };
+        let [a, b, c, d] = digits.map(|digit| u32::from(NIBBLES[usize::from(digit)]));
+        if a | b | c | d > 0xf {
+            return self.fail("invalid \\u escape");
         }
+        self.at += 4;
+        Ok(a << 12 | b << 8 | c << 4 | d)
     }
 
     fn unicode(&mut self) -> Result<char, Error> {
@@ -427,13 +516,15 @@ impl Reader<'_> {
         }
     }
 
+    fn first(&self) -> usize {
+        self.at + usize::from(self.peek() == Some(b'-'))
+    }
+
     #[inline]
-    fn whole(&mut self) -> Option<Number> {
+    fn whole(&mut self, point: usize, whole: u64) -> Option<Number> {
         let bytes = self.text.as_bytes();
-        let start = self.at;
-        let negative = bytes.get(start) == Some(&b'-');
-        let first = start + usize::from(negative);
-        let (point, whole) = digits(bytes, first, 0);
+        let first = self.first();
+        let negative = first != self.at;
         let plain = (point - first).wrapping_sub(1) < 19
             && (point == first + 1 || bytes.get(first) != Some(&b'0'))
             && !matches!(bytes.get(point), Some(b'.' | b'e' | b'E'));
@@ -449,63 +540,92 @@ impl Reader<'_> {
     }
 
     #[inline(never)]
-    fn decimal<T>(&mut self, put: impl FnOnce(Number) -> T) -> Result<T, Error> {
+    fn decimal<T>(
+        &mut self,
+        point: usize,
+        whole: u64,
+        put: impl FnOnce(Number) -> T,
+    ) -> Result<T, Error> {
         let bytes = self.text.as_bytes();
         let start = self.at;
-        let first = start + usize::from(bytes.get(start) == Some(&b'-'));
-        let (point, whole) = digits(bytes, first, 0);
+        let first = self.first();
         if point == first || (point > first + 1 && bytes.get(first) == Some(&b'0')) {
             self.at = point;
             return self.fail("invalid number");
         }
         let fraction = bytes.get(point) == Some(&b'.');
-        let (mark, mantissa) = digits(bytes, point + usize::from(fraction), whole);
+        let (mark, mantissa) = if fraction {
+            places(bytes, point + 1, whole)
+        } else {
+            (point, whole)
+        };
         if fraction && mark == point + 1 {
             self.at = mark;
             return self.fail("invalid number");
         }
         let exponent = matches!(bytes.get(mark), Some(b'e' | b'E'));
-        let sign = bytes.get(mark + 1).filter(|_| exponent);
-        let down = sign == Some(&b'-');
-        let from = mark + usize::from(exponent) + usize::from(matches!(sign, Some(b'+' | b'-')));
-        let (end, power) = digits(bytes, from, 0);
-        self.at = end;
-        if exponent && end == from {
-            return self.fail("invalid number");
-        }
-        let text = self.text.get(start..end).unwrap_or_default();
+        let (end, power) = if exponent {
+            self.exponent(mark + 1)?
+        } else {
+            (mark, Some(0))
+        };
         let negative = first != start;
-        let places = mark - point - usize::from(fraction);
-        let exact = mark - first - usize::from(fraction) <= 19;
-        let integer = if fraction || exponent || negative {
+        let text = self.text;
+        let text = || text.get(start..end).unwrap_or_default();
+        let count = mark - first - usize::from(fraction);
+        let number = if fraction || exponent || negative {
             None
         } else {
-            text.parse::<u64>().ok().map(Number::Unsigned)
-        };
-        let float = || {
-            let power = power as i64;
-            let shift = if down { power.wrapping_neg() } else { power }.wrapping_sub(places as i64);
-            if exact && end - from <= 4 && mantissa <= 1 << 53 && (-22..=22).contains(&shift) {
+            text().parse::<u64>().ok().map(Number::Unsigned)
+        }
+        .or_else(|| {
+            let shift = power?.wrapping_sub((count - (point - first)) as i64);
+            if count <= 15 && (-22..=22).contains(&shift) {
                 let ten = TENS[shift.unsigned_abs() as usize];
-                let value = if shift < 0 {
+                Some(if shift < 0 {
                     mantissa as f64 / ten
                 } else {
                     mantissa as f64 * ten
-                };
-                Some(Number::Float(if negative { -value } else { value }))
+                })
+            } else if count <= 19
+                || (bytes.get(first) == Some(&b'0') && count - zeros(bytes, point + 1) <= 20)
+            {
+                nearest(mantissa, shift)
             } else {
-                text.parse::<f64>()
-                    .ok()
-                    .filter(|value| value.is_finite())
-                    .map(Number::Float)
+                None
             }
-        };
-        if let Some(number) = integer.or_else(float) {
+            .map(|value| Number::Float(f64::from_bits(value.to_bits() | u64::from(negative) << 63)))
+        })
+        .or_else(|| {
+            text()
+                .parse::<f64>()
+                .ok()
+                .filter(|value| value.is_finite())
+                .map(Number::Float)
+        });
+        if let Some(number) = number {
+            self.at = end;
             Ok(put(number))
         } else {
-            self.at = start;
             self.fail("number out of range")
         }
+    }
+
+    fn exponent(&mut self, from: usize) -> Result<(usize, Option<i64>), Error> {
+        let bytes = self.text.as_bytes();
+        let sign = bytes.get(from);
+        let down = sign == Some(&b'-');
+        let from = from + usize::from(matches!(sign, Some(b'+' | b'-')));
+        let (end, power) = match group(bytes, from) {
+            Some((count, power)) if count < 8 => (from + count, power),
+            _ => digits(bytes, from, 0),
+        };
+        if end == from {
+            self.at = end;
+            return self.fail("invalid number");
+        }
+        let power = (end - from <= 4).then_some(power as i64);
+        Ok((end, power.map(|power| if down { -power } else { power })))
     }
 }
 
@@ -520,7 +640,11 @@ impl Reader<'_> {
 /// nests a 128th array or object, holds a number too large for an `f64`, or
 /// escapes a surrogate that is not half of a pair.
 pub fn parse(text: &str) -> Result<Value, Error> {
-    let mut reader = Reader { text, at: 0 };
+    let mut reader = Reader {
+        text,
+        at: 0,
+        spare: String::new(),
+    };
     let value = reader.value(DEEPEST, std::convert::identity)?;
     reader.blank();
     if reader.at == text.len() {
