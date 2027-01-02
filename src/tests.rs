@@ -97,6 +97,13 @@ fn float(value: f64) -> Value {
     Value::Number(Number::Float(value))
 }
 
+fn number(text: &str) -> Number {
+    match parse(text) {
+        Ok(Value::Number(number)) => number,
+        other => panic!("{other:?}"),
+    }
+}
+
 #[test]
 fn null_is_written_as_the_word_null() {
     assert_eq!(to_string(&Value::Null), "null");
@@ -456,12 +463,85 @@ fn a_negative_whole_number_is_read_as_signed() {
 }
 
 #[test]
-fn minus_zero_is_read_as_a_float_that_keeps_its_sign() {
+fn minus_zero_is_written_as_a_float_that_keeps_its_sign() {
     assert_eq!(to_string(&parse("-0").unwrap()), "-0.0");
 }
 
 #[test]
-fn a_whole_number_past_the_integer_range_is_read_as_a_float() {
+fn minus_zero_is_a_signed_integer_and_no_unsigned_one() {
+    assert_eq!(number("-0").as_i128(), Some(0));
+    assert_eq!(number("-0").as_u128(), None);
+}
+
+#[test]
+fn a_whole_number_keeps_its_value_up_to_the_ends_of_128_bits() {
+    for value in [0, 1 << 63, 1 << 64, (1 << 64) + 1, 1 << 127, u128::MAX] {
+        assert_eq!(number(&value.to_string()).as_u128(), Some(value));
+    }
+    for value in [
+        i128::MIN,
+        -(1 << 63) - 1,
+        -(1 << 63),
+        -1,
+        1 << 64,
+        i128::MAX,
+    ] {
+        assert_eq!(number(&value.to_string()).as_i128(), Some(value));
+    }
+}
+
+#[test]
+fn a_whole_number_outside_an_integer_type_is_not_converted_to_it() {
+    assert_eq!(number("-1").as_u128(), None);
+    assert_eq!(number("-9223372036854775809").as_u128(), None);
+    assert_eq!(
+        number("170141183460469231731687303715884105728").as_i128(),
+        None
+    );
+}
+
+#[test]
+fn a_whole_number_past_128_bits_is_read_as_a_float() {
+    assert_eq!(
+        parse("340282366920938463463374607431768211456"),
+        Ok(float(340_282_366_920_938_463_463_374_607_431_768_211_456.0))
+    );
+    assert_eq!(
+        parse("-170141183460469231731687303715884105729"),
+        Ok(float(
+            -170_141_183_460_469_231_731_687_303_715_884_105_728.0
+        ))
+    );
+}
+
+#[test]
+fn a_number_with_a_fraction_or_an_exponent_is_no_integer() {
+    for text in ["1.0", "-0.0", "1e2", "18446744073709551616.0"] {
+        assert_eq!(number(text).as_i128(), None);
+        assert_eq!(number(text).as_u128(), None);
+    }
+}
+
+#[test]
+fn a_wide_whole_number_in_a_container_keeps_its_value() {
+    let value = parse(r#"{"id":18446744073709551617}"#).unwrap();
+    let Some(Value::Number(id)) = value.get("id") else {
+        panic!("{value:?}");
+    };
+    assert_eq!(id.as_u128(), Some(18_446_744_073_709_551_617));
+}
+
+#[test]
+fn a_wide_whole_number_is_shown_with_its_digits() {
+    assert_eq!(
+        format!("{:?}", number("18446744073709551616")),
+        "Wide(18446744073709551616)"
+    );
+    assert_eq!(format!("{:?}", number("-0")), "Wide(-0)");
+}
+
+#[test]
+fn a_whole_number_past_the_integer_range_is_written_as_a_float() {
     assert_eq!(
         to_string(&parse("18446744073709551616").unwrap()),
         "1.8446744073709552e+19"
@@ -1004,4 +1084,10 @@ fn a_number_converts_to_the_float_of_the_same_value() {
     assert_eq!(Number::Unsigned(3).as_f64().to_bits(), 3f64.to_bits());
     assert_eq!(Number::Signed(-3).as_f64().to_bits(), (-3f64).to_bits());
     assert_eq!(Number::Float(0.5).as_f64().to_bits(), 0.5f64.to_bits());
+    for text in ["-0", "18446744073709553665", "-9223372036854777857"] {
+        assert_eq!(
+            number(text).as_f64().to_bits(),
+            text.parse::<f64>().unwrap().to_bits()
+        );
+    }
 }

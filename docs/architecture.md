@@ -8,7 +8,7 @@ exports the public items. The module `map` is public for the iterators of
 ```mermaid
 flowchart TD
     lib["lib: the public items"] --> write["write: ToJson, Key, Out, KeyOut, Object, Array, append, to_string"]
-    lib --> value["value: Value, Number, Error, parse, to_value"]
+    lib --> value["value: Value, Number, Wide, Error, parse, to_value"]
     lib --> map["map: Map, Iter, IntoIter"]
     value -- "the fields of an object" --> map
     value -- "find_special, to_string" --> write
@@ -73,7 +73,7 @@ and digits between them, so a key is one string whatever its `key` calls.
 | `Option<T>` | The value, or `null` |
 | `[T]`, `Vec<T>` | An array |
 | `BTreeMap<K, V>`, `Map` | An object with its keys in the order of the map |
-| `Value`, `Number` | The value they hold |
+| `Value`, `Number` | The value they hold, with a `Wide` as the nearest `f64` |
 | `&T` | What `T` writes |
 
 ## Strings
@@ -288,12 +288,17 @@ shorter fraction and the digits after the second group go through `digits`.
 the text, with `digits`, and gives no value when there are more than four of
 them.
 
-A number without a sign, a point, and an exponent that fits a `u64` is
-`Number::Unsigned`. Every other number is `Number::Float`, the `f64` nearest
-to the decimal text. The digits without the point are a whole number, and
-the exponent less the count of digits behind the point is the power of ten
-that it is multiplied by. `decimal` takes the first row that applies, and
-puts the sign into the bits of the result.
+`integer` takes a number without a point and an exponent. Without a minus sign
+it is `Number::Unsigned` when it fits a `u64`. Otherwise it is `Number::Wide`
+when it fits a `u128` or, with a minus sign, an `i128`, so `-0` is one too. A
+`Wide` holds the sign and the 16 bytes of the absolute value. Bytes need no
+alignment of 16, so a `Value` stays at 32 bytes, and the sign tells `-0` from 0.
+
+Every other number is `Number::Float`, the `f64` nearest to the decimal text.
+The digits without the point are a whole number, and the exponent less the
+count of digits behind the point is the power of ten that it is multiplied by.
+`decimal` takes the first row that applies, and puts the sign into the bits of
+the result.
 
 | Number | Conversion |
 | --- | --- |
@@ -362,6 +367,12 @@ an object first, and returns `false` without a change for any other value.
 `From` builds a value from a `u64`, a `&str`, a `String`, or an array of
 pairs of a key and a value, which becomes an object.
 
+`as_i128` and `as_u128` of `Number` return a whole number exactly, and `None` for
+one outside the type and for a `Float`. They accept the texts that serde_json
+1.0.157 reads as an `i128` or a `u128`, so `-0` is 0 as an `i128` and `None` as a
+`u128`. A `Wide` is written as the nearest `f64`, and `-0` as `-0.0`, because a
+`Value` of serde_json writes them so. Reading that text back gives a `Float`.
+
 `Object` holds a `Map`, a `BTreeMap` from `String` to `Value` in a private
 field. Its methods, its iterators `Iter` and `IntoIter`, and its `Debug` show
 no type of `std::collections`, so the fields can be stored another way without
@@ -382,9 +393,10 @@ between two shortest candidates and the digit of a power of two, the integers
 on both sides of 8 and of 16 digits, the offset that `find_special` returns
 for a special byte at every place of a word, the indentation, the numbers on
 both sides of the conditions under which the reader converts a float with one
-multiplication or with `nearest`, the floats halfway between two others and
-those below the least normal one, the agreement with `str::parse::<f64>` for 2
-to 21 digits and the exponents from -345 to 310, the text of every short
-length between two escapes, the messages and offsets of the refusals, those of
-`to_value` among them, both sides of the nesting limit, the quotes around the
-keys, and the methods of `Value` and `Map`.
+multiplication or with `nearest`, the whole numbers at the ends of 64 and of
+128 bits, the floats halfway between two others and those below the least
+normal one, the agreement with `str::parse::<f64>` for 2 to 21 digits and the
+exponents from -345 to 310, the text of every short length between two escapes,
+the messages and offsets of the refusals, those of `to_value` among them, both
+sides of the nesting limit, the quotes around the keys, and the methods of
+`Value`, `Number`, and `Map`.
