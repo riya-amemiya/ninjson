@@ -49,9 +49,33 @@ const fn nibbles() -> [u8; 256] {
     table
 }
 
+/// A whole number that fits a `u128` or an `i128` and neither a `u64` nor an `i64`,
+/// or `-0`.
+///
+/// [`Number::as_i128`] and [`Number::as_u128`] return it. It is written as the
+/// nearest `f64`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Wide {
+    negative: bool,
+    magnitude: [u8; 16],
+}
+
+impl Wide {
+    fn magnitude(self) -> u128 {
+        u128::from_ne_bytes(self.magnitude)
+    }
+}
+
+impl fmt::Debug for Wide {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let sign = if self.negative { "-" } else { "" };
+        write!(f, "{sign}{}", self.magnitude())
+    }
+}
+
 /// A number of a JSON text.
 ///
-/// [`parse`] gives every number one of the three forms, so two numbers of equal
+/// [`parse`] gives every number one of the four forms, so two numbers of equal
 /// value in different forms, such as `1` and `1.0`, are not equal.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Number {
@@ -60,6 +84,9 @@ pub enum Number {
     /// A whole number from `i64::MIN` to -1, written without a fraction or an
     /// exponent.
     Signed(i64),
+    /// A whole number from 2^64 to `u128::MAX` or from `i128::MIN` to -2^63 - 1, or
+    /// `-0`, written without a fraction or an exponent.
+    Wide(Wide),
     /// Any other number, as the nearest `f64`.
     Float(f64),
 }
@@ -72,7 +99,56 @@ impl Number {
         match self {
             Number::Unsigned(value) => value as f64,
             Number::Signed(value) => value as f64,
+            Number::Wide(value) if value.negative => -(value.magnitude() as f64),
+            Number::Wide(value) => value.magnitude() as f64,
             Number::Float(value) => value,
+        }
+    }
+
+    /// Returns a whole number as an `i128`, or `None` when it does not fit one and
+    /// when the text writes the number with a fraction or an exponent.
+    ///
+    /// `-0` is 0.
+    ///
+    /// ```
+    /// use ninjson::{Value, parse};
+    ///
+    /// let Value::Number(number) = parse("-9223372036854775809")? else {
+    ///     unreachable!()
+    /// };
+    /// assert_eq!(number.as_i128(), Some(-9_223_372_036_854_775_809));
+    /// # Ok::<(), ninjson::Error>(())
+    /// ```
+    #[must_use]
+    pub fn as_i128(self) -> Option<i128> {
+        match self {
+            Number::Unsigned(value) => Some(i128::from(value)),
+            Number::Signed(value) => Some(i128::from(value)),
+            Number::Wide(value) if value.negative => 0i128.checked_sub_unsigned(value.magnitude()),
+            Number::Wide(value) => i128::try_from(value.magnitude()).ok(),
+            Number::Float(_) => None,
+        }
+    }
+
+    /// Returns a whole number as a `u128`, or `None` when it has a minus sign, as
+    /// `-0` does, and when the text writes the number with a fraction or an
+    /// exponent.
+    ///
+    /// ```
+    /// use ninjson::{Value, parse};
+    ///
+    /// let Value::Number(number) = parse("18446744073709551616")? else {
+    ///     unreachable!()
+    /// };
+    /// assert_eq!(number.as_u128(), Some(18_446_744_073_709_551_616));
+    /// # Ok::<(), ninjson::Error>(())
+    /// ```
+    #[must_use]
+    pub fn as_u128(self) -> Option<u128> {
+        match self {
+            Number::Unsigned(value) => Some(u128::from(value)),
+            Number::Wide(value) if !value.negative => Some(value.magnitude()),
+            _ => None,
         }
     }
 }
@@ -82,6 +158,7 @@ impl ToJson for Number {
         match *self {
             Number::Unsigned(value) => out.unsigned(value),
             Number::Signed(value) => out.signed(value),
+            Number::Wide(_) => out.float(self.as_f64()),
             Number::Float(value) => out.float(value),
         }
     }
@@ -281,6 +358,22 @@ fn closing(rest: &[u8]) -> Result<usize, usize> {
     } else {
         Err(found)
     }
+}
+
+fn integer(digits: &str, negative: bool) -> Option<Number> {
+    if !negative && let Ok(value) = digits.parse() {
+        return Some(Number::Unsigned(value));
+    }
+    digits
+        .parse::<u128>()
+        .ok()
+        .filter(|&magnitude| !negative || magnitude <= i128::MIN.unsigned_abs())
+        .map(|magnitude| {
+            Number::Wide(Wide {
+                negative,
+                magnitude: magnitude.to_ne_bytes(),
+            })
+        })
 }
 
 struct Reader<'a> {
@@ -573,10 +666,10 @@ impl Reader<'_> {
         let text = self.text;
         let text = || text.get(start..end).unwrap_or_default();
         let count = mark - first - usize::from(fraction);
-        let number = if fraction || exponent || negative {
+        let number = if fraction || exponent {
             None
         } else {
-            text().parse::<u64>().ok().map(Number::Unsigned)
+            integer(self.text.get(first..end).unwrap_or_default(), negative)
         }
         .or_else(|| {
             let shift = power?.wrapping_sub((count - (point - first)) as i64);
